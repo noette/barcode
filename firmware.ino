@@ -1,28 +1,39 @@
-#include <Keyboard.h>
-
-// #define DEBUG
-
 static const unsigned long poll_T = 5;  // ms
 unsigned long last_poll = 0;
 
 static const int NOISE_LEVEL = 32;
 static const float ACTUATION_PERCENT = 0.7;
 
+// The sensors are wired to the muxes in this pattern:
+//   A0: d u z e s a t o
+//   A1: f p l * H # P T
+//   A2: K W R S g * b r
+// Gemini PR sends six bytes laid out in this pattern (unused keys ignored):
+//   0: - # - - - - -
+//   1: S - T K P W H
+//   2: R a o * * - -
+//   3: - - - e u f r
+//   4: p b l g t s d
+//   5: - - - - - - z
+// The following arrays indexed by a scan coordinate give the byte in Gemini PR
+static const int scan_to_byte[3][8] = {
+  { 4, 3, 5, 3, 4, 2, 4, 2 },
+  { 3, 4, 4, 2, 1, 0, 1, 1 },
+  { 1, 1, 2, 1, 4, 2, 4, 3 },
+};
+static const int scan_to_bit[3][8] = {
+  { 0, 2, 0, 3, 1, 5, 2, 4 },
+  { 1, 6, 4, 3, 0, 5, 2, 4 },
+  { 3, 1, 6, 6, 3, 2, 5, 0 },
+};
+
 static const uint8_t pins[] = { A0, A1, A2 };
 
-// char sensormap[3][8] = {
-//   { 'd', 'u', 'z', 'e', 's', 'a', 't', 'o' },
-//   { 'f', 'p', 'l', '*', 'H', '#', 'P', 'T' },
-//   { 'K', 'W', 'R', 'S', 'g', '*', 'b', 'r' },
-// };
-char keymap[3][8] = {
-  { '[', 'm', '\'', 'n', ';', 'c', 'p', 'v' },
-  { 'u', 'i', 'o', 't', 'r', '1', 'e', 'w' },
-  { 's', 'd', 'f', 'a', 'l', 't', 'k', 'j' },
-};
 int base[3][8] = { 0 };
 int thresh[3][8] = { 0 };
 bool pressed[3][8] = { false };
+char buffer[6] = {0};
+char empty_buffer[6] = {0b10000000, 0, 0, 0, 0, 0};
 
 void set_scan(int scan) {
   digitalWrite(D9, scan & 1);
@@ -31,19 +42,19 @@ void set_scan(int scan) {
 }
 
 void setup() {
-  #ifdef DEBUG
-    Serial.begin(9600);
-    while (!Serial);
-  #endif
+  Serial.begin(9600);
+  while (!Serial);
 
   // Analog reading
   pinMode(A0, INPUT);
   pinMode(A1, INPUT);
   pinMode(A2, INPUT);
+
   // Mux selection
   pinMode(D7, OUTPUT);
   pinMode(D8, OUTPUT);
   pinMode(D9, OUTPUT);
+
   // LED
   pinMode(17, OUTPUT);
   pinMode(16, OUTPUT);
@@ -63,16 +74,6 @@ void setup() {
   digitalWrite(17, HIGH);
   digitalWrite(16, HIGH);
   digitalWrite(25, LOW);
-  #ifdef DEBUG
-    Serial.println("Base calibration results:");
-    for (int pin = 0; pin < 3; pin++) {
-      for (int scan = 0; scan < 8; scan++) {
-        Serial.printf("%3d ", base[pin][scan]);
-      }
-      Serial.println();
-    }
-    Serial.println("Awaiting threshold calibration");
-  #endif
 
   // Thresh calibration
   bool finished = false;
@@ -90,24 +91,15 @@ void setup() {
         thresh[pin][scan] = max(thresh[pin][scan], new_thresh);
       }
     }
-    delay(10);
+    delay(1);
   }
   for (int pin = 0; pin < 3; pin++) {
     for (int scan = 0; scan < 8; scan++) {
       thresh[pin][scan] *= ACTUATION_PERCENT;
     }
   }
-  #ifdef DEBUG
-    Serial.println("Threshold calibration results:");
-    for (int pin = 0; pin < 3; pin++) {
-      for (int scan = 0; scan < 8; scan++) {
-        Serial.printf("%3d ", thresh[pin][scan]);
-      }
-      Serial.println();
-    }
-  #endif
   digitalWrite(17, HIGH);
-  digitalWrite(16, LOW);
+  digitalWrite(16, HIGH);
   digitalWrite(25, HIGH);
 }
 
@@ -130,21 +122,22 @@ void loop() {
   }
 
   if (!any_pressed) {
-    char first_pressed;
+    memcpy(buffer, empty_buffer, sizeof(buffer));
+
+    bool send_stroke = false;
     for (int pin = 0; pin < 3; pin++) {
       for (int scan = 0; scan < 8; scan++) {
         if (pressed[pin][scan]) {
-          if (!first_pressed) {
-            first_pressed = keymap[pin][scan];
-            Keyboard.press(keymap[pin][scan]);
-          } else {
-            Keyboard.press(keymap[pin][scan]);
-            Keyboard.release(keymap[pin][scan]);
-          }
+          send_stroke = true;
+          buffer[scan_to_byte[pin][scan]] |= 1 << scan_to_bit[pin][scan];
         }
       }
     }
-    Keyboard.release(first_pressed);
+
+    if (send_stroke) {
+      Serial.write(buffer, sizeof(buffer));
+    }
+
     memset(pressed, 0, sizeof(pressed));
   }
 }
